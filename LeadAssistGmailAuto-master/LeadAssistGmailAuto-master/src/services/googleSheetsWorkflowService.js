@@ -598,7 +598,8 @@ class GoogleSheetsWorkflowService {
               state,
               city,
               source_file,
-              updated_at
+              updated_at,
+              email
             FROM leads
             WHERE ${conditions.join(' OR ')}
             ORDER BY created_at DESC
@@ -1046,7 +1047,7 @@ class GoogleSheetsWorkflowService {
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet('Leads');
 
-    // Updated At is the first column; Notes is an empty, last column for the client to fill in
+    // Updated At is the first column; Notes (empty, for the client to fill in) and Email are last
     const columns = [
       { header: 'Updated At', key: 'updated_at', width: 20 },
       { header: 'Source File', key: 'source_file', width: 15 },
@@ -1059,10 +1060,18 @@ class GoogleSheetsWorkflowService {
       { header: 'Latest Review', key: 'latest_review', width: 20 },
       { header: 'Business Address', key: 'business_address', width: 50 },
       { header: 'Phone Number', key: 'phone_number', width: 15 },
-      { header: 'Notes', key: 'notes', width: 30 }
+      { header: 'Notes', key: 'notes', width: 60 },
+      { header: 'Email', key: 'email', width: 40 }
     ];
 
     worksheet.columns = columns;
+
+    const thin = { style: 'thin' };
+    worksheet.getRow(1).eachCell((cell) => {
+      cell.font = { bold: true };
+      cell.alignment = { horizontal: 'center' };
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin };
+    });
 
     // Add leads as rows with new column order
     leads.forEach(lead => {
@@ -1078,7 +1087,8 @@ class GoogleSheetsWorkflowService {
         latest_review: lead.latest_review || '',
         business_address: lead.business_address || '',
         phone_number: lead.phone_number || '',
-        notes: ''
+        notes: '',
+        email: lead.email || ''
       });
     });
 
