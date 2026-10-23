@@ -1135,7 +1135,6 @@ class GoogleSheetsWorkflowService {
 
       const jobStats = {
         leadsFound: scrapingJob.leads_found || 0,
-        queriesProcessed: scrapingJob.queries_generated || 0,
         processingTime: this.calculateProcessingTime(scrapingJob.started_at, scrapingJob.completed_at)
       };
 

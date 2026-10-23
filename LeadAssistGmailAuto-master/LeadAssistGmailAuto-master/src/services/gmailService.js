@@ -163,7 +163,6 @@ This is an automated message from your Lead Generation System.
                 <p><strong>Business Types:</strong> ${jobRequest.businessTypes.join(', ')}</p>
                 <p><strong>Locations:</strong> ${jobRequest.locations.join(', ')}</p>
                 <p><strong>Total Leads Found:</strong> ${jobStats.leadsFound || 0}</p>
-                <p><strong>Queries Processed:</strong> ${jobStats.queriesProcessed || 0}</p>
                 <p><strong>Processing Time:</strong> ${jobStats.processingTime || 'N/A'}</p>
             </div>
             
@@ -198,7 +197,6 @@ Job Results:
 - Business Types: ${jobRequest.businessTypes.join(', ')}
 - Locations: ${jobRequest.locations.join(', ')}
 - Total Leads Found: ${jobStats.leadsFound || 0}
-- Queries Processed: ${jobStats.queriesProcessed || 0}
 - Processing Time: ${jobStats.processingTime || 'N/A'}
 
 Your lead generation file is attached to this email as: ${fileName}
