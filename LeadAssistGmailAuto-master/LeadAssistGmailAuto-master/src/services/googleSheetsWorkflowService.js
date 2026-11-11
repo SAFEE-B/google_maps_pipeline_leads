@@ -50,6 +50,11 @@ class GoogleSheetsWorkflowService {
   constructor() {
     this.isMonitoring = false;
     this.monitoringInterval = null;
+    // Shown on the status dashboard
+    this.intervalMinutes = null;
+    this.isChecking = false;
+    this.lastCheckAt = null;
+    this.lastCheckError = null;
   }
 
   async startMonitoring(intervalMinutes = 5) {
@@ -59,6 +64,7 @@ class GoogleSheetsWorkflowService {
     }
 
     this.isMonitoring = true;
+    this.intervalMinutes = intervalMinutes;
     const intervalMs = intervalMinutes * 60 * 1000;
 
     logger.info(`Starting Google Sheets monitoring with ${intervalMinutes} minute interval`);
@@ -85,7 +91,29 @@ class GoogleSheetsWorkflowService {
     logger.info('Google Sheets monitoring stopped');
   }
 
+  // Runs one check; a check already in progress (timer or the dashboard's
+  // "check now") is not started twice, so a row is never picked up twice.
   async checkForNewRequests() {
+    if (this.isChecking) {
+      logger.info('Sheet check already in progress, skipping');
+      return false;
+    }
+
+    this.isChecking = true;
+    try {
+      await this.runCheck();
+      this.lastCheckError = null;
+      return true;
+    } catch (error) {
+      this.lastCheckError = error.message;
+      throw error;
+    } finally {
+      this.lastCheckAt = new Date().toISOString();
+      this.isChecking = false;
+    }
+  }
+
+  async runCheck() {
     try {
       // Ensure database is initialized
       try {

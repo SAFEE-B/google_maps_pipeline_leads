@@ -8,6 +8,7 @@ const path = require('path');
 const csv = require('csv-parser');
 const { scraperLogger } = require('../../utils/logger');
 const { buildScraperQuery, resolveCountry } = require('../../utils/locationUtils');
+const scrapeProgress = require('../../services/scrapeProgress');
 
 // Scraper source lives at the repo root (<repo-root>/google-maps-scraper), which is 5
 // levels up from this file (.../src/queues/processors). Anchored to __dirname so it
@@ -191,7 +192,17 @@ function removeOrphanContainers() {
   });
 }
 
-async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews) {
+// Splits a stream's chunks into whole lines; a chunk can end mid-line.
+function lineSplitter(onLine) {
+  let rest = '';
+  return (chunk) => {
+    const lines = (rest + chunk.toString()).split('\n');
+    rest = lines.pop();
+    for (const line of lines) onLine(line);
+  };
+}
+
+async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews, onLine = () => {}) {
   const winToDockerPath = (p) => p.replace(/\\/g, '/');
 
   // Use a fixed container name so we can kill it by name on cleanup/timeout
@@ -242,6 +253,9 @@ async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom,
       await cleanup();
       resolve(-1);
     }, timeoutMs);
+
+    proc.stdout.on('data', lineSplitter(onLine));
+    proc.stderr.on('data', lineSplitter(onLine));
 
     proc.stdout.on('data', (d) => {
       const output = d.toString().trim();
@@ -321,7 +335,7 @@ function appendResults(businessType, rawResultsFile, writeStream) {
 // Main orchestrator — mirrors the top-level logic of run_scraper.py exactly
 // minReviews: the lead filter's minimum review count; places whose search
 // result card shows fewer are skipped without opening them.
-async function executeDockerScraper(job, optimizedQueries, { minReviews = 0 } = {}) {
+async function executeDockerScraper(job, optimizedQueries, { minReviews = 0, jobId = null } = {}) {
   const image = process.env.DOCKER_SCRAPER_IMAGE || 'google_maps_scraper:1.13.0';
   const depth = process.env.DOCKER_SCRAPER_DEPTH || '1';
   const zoom = process.env.DOCKER_SCRAPER_ZOOM || '5';
@@ -356,12 +370,15 @@ async function executeDockerScraper(job, optimizedQueries, { minReviews = 0 } = 
 
   let totalCount = 0;
 
+  scrapeProgress.startRun(jobId, businessTypes.map((t) => ({ businessType: t, queries: groups[t].length })));
+
   for (let i = 0; i < businessTypes.length; i++) {
     const businessType = businessTypes[i];
     const queries = groups[businessType];
 
     try {
       scraperLogger.info(`[${i + 1}/${businessTypes.length}] Business type: '${businessType}' (${queries.length} queries)`);
+      scrapeProgress.startBatch(i);
 
       // Write keywords file — same as writing SCRAPER_QUERIES in run_scraper.py
       await fs.writeFile(scraperQueriesFile, queries.join('\n') + '\n', 'utf8');
@@ -369,22 +386,26 @@ async function executeDockerScraper(job, optimizedQueries, { minReviews = 0 } = 
       // Reset raw results — same as reset_raw() in run_scraper.py
       await resetRaw(rawResultsFile);
 
-      const code = await runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews);
+      const code = await runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews,
+        (line) => scrapeProgress.recordScraperLine(i, line));
       scraperLogger.info(`Docker exit code: ${code}`);
 
       if (code !== 0) {
         scraperLogger.warn(`WARNING: Docker exited with code ${code}, skipping batch.`);
+        scrapeProgress.finishBatch(i, { exitCode: code, failed: true });
         continue;
       }
 
       // Append results directly to LeadsApart.csv — same as append_results() + fout.flush() in run_scraper.py
       const count = await appendResults(businessType, rawResultsFile, writeStream);
       totalCount += count;
+      scrapeProgress.finishBatch(i, { exitCode: code, rowsWritten: count });
       scraperLogger.info(`${count} businesses written for '${businessType}'`);
       scraperLogger.info(`Moving to next batch...`);
 
     } catch (err) {
       scraperLogger.error(`ERROR in batch '${businessType}': ${err.message}`);
+      scrapeProgress.finishBatch(i, { failed: true });
       continue;
     }
 
@@ -396,6 +417,8 @@ async function executeDockerScraper(job, optimizedQueries, { minReviews = 0 } = 
   await new Promise((resolve, reject) => {
     writeStream.end((err) => err ? reject(err) : resolve());
   });
+
+  scrapeProgress.finishRun();
 
   scraperLogger.info(`Done. Results saved to ${finalOutput} (${totalCount} total rows)`);
 

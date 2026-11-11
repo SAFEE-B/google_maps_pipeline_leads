@@ -21,9 +21,21 @@ const conversationRoutes = require('./routes/conversation');
 const deliveryRoutes = require('./routes/delivery');
 const authRoutes = require('./routes/auth');
 const googleSheetsRoutes = require('./routes/googleSheets');
+const dashboardRoutes = require('./routes/dashboard');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+// Set HOST=127.0.0.1 when behind nginx so the app can't be reached around it
+const HOST = process.env.HOST || '0.0.0.0';
+
+// Behind one reverse proxy (nginx): take the client IP from the header it adds,
+// so rate limits apply per visitor instead of to everyone at once.
+app.set('trust proxy', 1);
+
+// Status dashboard at "/". Mounted before the API middleware: it has its own
+// auth, security headers and rate limit, and its same-origin requests must not
+// be rejected by the API's CORS allowlist.
+app.use(dashboardRoutes);
 
 // Security middleware
 app.use(helmet());
@@ -159,8 +171,8 @@ async function startServer() {
       logger.info(`Google Sheets monitoring started with ${intervalMinutes} minute interval`);
     }
 
-    app.listen(PORT, () => {
-      logger.info(`Server running on port ${PORT} in ${process.env.NODE_ENV} mode`);
+    app.listen(PORT, HOST, () => {
+      logger.info(`Server running on ${HOST}:${PORT} in ${process.env.NODE_ENV} mode`);
     });
   } catch (error) {
     logger.error('Failed to start server:', error);
