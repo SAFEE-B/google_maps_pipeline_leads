@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +31,9 @@ type GmapJob struct {
 	ExitMonitor             exiter.Exiter
 	ExtractExtraReviews     bool
 	WriterManagedCompletion bool
+	// MinReviews skips result cards that clearly show fewer reviews than this,
+	// without opening their place page. 0 disables the check.
+	MinReviews int
 }
 
 func NewGmapJob(
@@ -97,6 +102,47 @@ func WithExtraReviews() GmapJobOptions {
 	}
 }
 
+// WithMinReviews skips search results whose card shows fewer than n reviews.
+func WithMinReviews(n int) GmapJobOptions {
+	return func(j *GmapJob) {
+		j.MinReviews = n
+	}
+}
+
+var cardReviewsLabel = regexp.MustCompile(`^[\d.]+ stars? ([\d,]+) Reviews?$`)
+
+// cardReviewCount reads the review count shown on a search result card.
+// known is false when the card can't be read, in which case callers must not
+// skip the place: a Google layout change must never silently drop leads.
+func cardReviewCount(card *goquery.Selection) (count int, known bool) {
+	card.Find(`span[role=img]`).EachWithBreak(func(_ int, s *goquery.Selection) bool {
+		m := cardReviewsLabel.FindStringSubmatch(strings.TrimSpace(s.AttrOr("aria-label", "")))
+		if m == nil {
+			return true
+		}
+
+		n, err := strconv.Atoi(strings.ReplaceAll(m[1], ",", ""))
+		if err != nil {
+			return true
+		}
+
+		count, known = n, true
+
+		return false
+	})
+
+	if known {
+		return count, true
+	}
+
+	// Places without reviews have no star rating, only the text "No reviews".
+	if strings.Contains(card.Text(), "No reviews") {
+		return 0, true
+	}
+
+	return 0, false
+}
+
 func WithWriterManagedCompletion() GmapJobOptions {
 	return func(j *GmapJob) {
 		j.WriterManagedCompletion = true
@@ -152,8 +198,17 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (any, 
 
 		next = append(next, placeJob)
 	} else {
+		skipped := 0
+
 		doc.Find(`div[role=feed] div[jsaction]>a`).Each(func(_ int, s *goquery.Selection) {
 			if href := s.AttrOr("href", ""); href != "" {
+				if j.MinReviews > 0 {
+					if n, known := cardReviewCount(s.Parent()); known && n < j.MinReviews {
+						skipped++
+						return
+					}
+				}
+
 				jopts := []PlaceJobOptions{}
 				if j.ExitMonitor != nil {
 					jopts = append(jopts, WithPlaceJobExitMonitor(j.ExitMonitor))
@@ -170,6 +225,10 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (any, 
 				}
 			}
 		})
+
+		if skipped > 0 {
+			log.Info(fmt.Sprintf("%d places skipped: fewer than %d reviews on their result card", skipped, j.MinReviews))
+		}
 	}
 
 	if j.ExitMonitor != nil {

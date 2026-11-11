@@ -203,8 +203,17 @@ func (j *PlaceJob) BrowserActions(ctx context.Context, page scrapemate.BrowserPa
 	return resp
 }
 
+// reviewFieldsGrace is how long getRaw keeps waiting for review fields once the
+// place data has arrived. Measured: places with reviews populate a median 12ms
+// and at most ~1.4s after the data appears; places with zero reviews never do,
+// and used to burn the full 30s getRaw deadline each before being returned.
+const reviewFieldsGrace = 5 * time.Second
+
 func (j *PlaceJob) getRaw(ctx context.Context, page scrapemate.BrowserPage) (any, error) {
-	var lastRaw any
+	var (
+		lastRaw   any
+		firstSeen time.Time
+	)
 
 	for {
 		select {
@@ -240,13 +249,19 @@ func (j *PlaceJob) getRaw(ctx context.Context, page scrapemate.BrowserPage) (any
 
 			lastRaw = raw
 
+			if firstSeen.IsZero() {
+				firstSeen = time.Now()
+			}
+
 			// The APP_INITIALIZATION_STATE blob can arrive before Google has
 			// finished populating the review fields inside it (rating/review
 			// count render slightly after the base place data). Accepting it
 			// immediately produces entries with a 0 rating/review count on
-			// slower machines or networks, so keep polling within the same
-			// deadline until those fields show up or we run out of time.
-			if reviewFieldsPopulated([]byte(strings.TrimSpace(strings.TrimPrefix(str, `)]}'`)))) {
+			// slower machines or networks, so keep polling until those fields
+			// show up, or until reviewFieldsGrace has passed since the data
+			// first arrived (the place genuinely has no reviews).
+			if reviewFieldsPopulated([]byte(strings.TrimSpace(strings.TrimPrefix(str, `)]}'`)))) ||
+				time.Since(firstSeen) >= reviewFieldsGrace {
 				return raw, nil
 			}
 

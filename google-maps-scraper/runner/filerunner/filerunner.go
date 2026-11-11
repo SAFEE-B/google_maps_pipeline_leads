@@ -11,6 +11,7 @@ import (
 
 	"github.com/gosom/google-maps-scraper/deduper"
 	"github.com/gosom/google-maps-scraper/exiter"
+	"github.com/gosom/google-maps-scraper/gmaps"
 	"github.com/gosom/google-maps-scraper/grid"
 	"github.com/gosom/google-maps-scraper/leadsdb"
 	"github.com/gosom/google-maps-scraper/runner"
@@ -77,6 +78,11 @@ func (r *fileRunner) Run(ctx context.Context) (err error) {
 	dedup := deduper.New()
 	exitMonitor := exiter.New()
 
+	var searchOpts []gmaps.GmapJobOptions
+	if r.cfg.MinReviews > 0 {
+		searchOpts = append(searchOpts, gmaps.WithMinReviews(r.cfg.MinReviews))
+	}
+
 	if r.cfg.GridBBox != "" {
 		if r.cfg.FastMode {
 			return fmt.Errorf("-fast-mode cannot be used together with -grid-bbox")
@@ -101,6 +107,7 @@ func (r *fileRunner) Run(ctx context.Context) (err error) {
 			dedup,
 			exitMonitor,
 			r.cfg.ExtraReviews,
+			searchOpts...,
 		)
 	} else {
 		seedJobs, err = runner.CreateSeedJobs(
@@ -115,6 +122,7 @@ func (r *fileRunner) Run(ctx context.Context) (err error) {
 			dedup,
 			exitMonitor,
 			r.cfg.ExtraReviews,
+			searchOpts...,
 		)
 	}
 

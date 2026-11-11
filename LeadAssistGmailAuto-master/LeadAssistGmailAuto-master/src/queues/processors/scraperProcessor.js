@@ -286,7 +286,7 @@ async function scraperProcessor(job) {
     }
 
     // Execute Docker scraper
-      const scraperResult = await executeDockerScraper(job, optimizedQueries);
+      const scraperResult = await executeDockerScraper(job, optimizedQueries, { minReviews: MIN_REVIEW_COUNT });
     
       if (job.progress) {
         job.progress(70);

@@ -175,7 +175,9 @@ function killContainer(containerName) {
 }
 
 // Scraper containers left behind by a previous run of this app (crash, restart, killed
-// client). Runs once at startup, before any job can start, so nothing live is removed.
+// client). Call once at server startup, before queues start, so nothing live is
+// removed. Never run it on import: tests and maintenance scripts load this module
+// while the server may be mid-scrape.
 function removeOrphanContainers() {
   const ls = spawn('docker', ['ps', '-aq', '--filter', 'name=^scraper-job-'], { stdio: ['ignore', 'pipe', 'ignore'] });
   let out = '';
@@ -188,9 +190,8 @@ function removeOrphanContainers() {
     spawn('docker', ['rm', '-f', ...ids], { stdio: 'ignore' }).on('error', () => {});
   });
 }
-removeOrphanContainers();
 
-async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity) {
+async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews) {
   const winToDockerPath = (p) => p.replace(/\\/g, '/');
 
   // Use a fixed container name so we can kill it by name on cleanup/timeout
@@ -208,6 +209,8 @@ async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom,
     '-zoom', zoom,
     '-c', concurrency,
     '-exit-on-inactivity', inactivity,
+    // Don't open places the lead filter would reject for too few reviews
+    '-min-reviews', String(minReviews || 0),
   ];
 
   scraperLogger.info(`Running: docker ${dockerArgs.join(' ')}`);
@@ -316,7 +319,9 @@ function appendResults(businessType, rawResultsFile, writeStream) {
 }
 
 // Main orchestrator — mirrors the top-level logic of run_scraper.py exactly
-async function executeDockerScraper(job, optimizedQueries) {
+// minReviews: the lead filter's minimum review count; places whose search
+// result card shows fewer are skipped without opening them.
+async function executeDockerScraper(job, optimizedQueries, { minReviews = 0 } = {}) {
   const image = process.env.DOCKER_SCRAPER_IMAGE || 'google_maps_scraper:1.13.0';
   const depth = process.env.DOCKER_SCRAPER_DEPTH || '1';
   const zoom = process.env.DOCKER_SCRAPER_ZOOM || '5';
@@ -364,7 +369,7 @@ async function executeDockerScraper(job, optimizedQueries) {
       // Reset raw results — same as reset_raw() in run_scraper.py
       await resetRaw(rawResultsFile);
 
-      const code = await runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity);
+      const code = await runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews);
       scraperLogger.info(`Docker exit code: ${code}`);
 
       if (code !== 0) {
@@ -401,4 +406,5 @@ module.exports = {
   groupQueriesByBusinessType,
   executeDockerScraper,
   convertToRelativeDate,
+  removeOrphanContainers,
 };

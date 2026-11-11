@@ -7,6 +7,7 @@ require('dotenv').config({ path: path.join(__dirname, '..', 'config.env') });
 
 const { setupDatabase } = require('./database/setup');
 const { setupQueues } = require('./queues/setup');
+const { removeOrphanContainers } = require('./queues/processors/dockerScraper');
 const logger = require('./utils/logger');
 const googleSheetsWorkflowService = require('./services/googleSheetsWorkflowService');
 
@@ -145,6 +146,9 @@ async function startServer() {
     // Setup database
     await setupDatabase();
     
+    // Clear scraper containers orphaned by a previous run, before any job starts
+    removeOrphanContainers();
+
     // Setup queues
     await setupQueues();
 
