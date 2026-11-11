@@ -163,13 +163,32 @@ async function resetRaw(rawResultsFile) {
 }
 
 // Run docker for one batch — exactly mirrors run_docker() in run_scraper.py
+// `rm -f` rather than `kill`: it stops and removes the container in one step and is a
+// no-op if the container is already gone. Killing only the `docker run` client (as
+// proc.kill does) leaves the container running, which is how containers leaked.
 function killContainer(containerName) {
   return new Promise((resolve) => {
-    const proc = spawn('docker', ['kill', containerName], { stdio: 'ignore' });
+    const proc = spawn('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
     proc.on('exit', resolve);
     proc.on('error', resolve);
   });
 }
+
+// Scraper containers left behind by a previous run of this app (crash, restart, killed
+// client). Runs once at startup, before any job can start, so nothing live is removed.
+function removeOrphanContainers() {
+  const ls = spawn('docker', ['ps', '-aq', '--filter', 'name=^scraper-job-'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  let out = '';
+  ls.stdout.on('data', (d) => { out += d; });
+  ls.on('error', () => {});
+  ls.on('exit', () => {
+    const ids = out.split(/\s+/).filter(Boolean);
+    if (!ids.length) return;
+    scraperLogger.warn(`Removing ${ids.length} orphaned scraper container(s) from a previous run`);
+    spawn('docker', ['rm', '-f', ...ids], { stdio: 'ignore' }).on('error', () => {});
+  });
+}
+removeOrphanContainers();
 
 async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity) {
   const winToDockerPath = (p) => p.replace(/\\/g, '/');
@@ -242,6 +261,7 @@ async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom,
     proc.on('exit', (code, signal) => {
       clearTimeout(timeoutId);
       removeHandlers();
+      killContainer(containerName); // guarantee the container never outlives its run
       scraperLogger.info(`[docker process EVENT] 'exit' event fired with code: ${code}`);
       const finalCode = (code === null) ? 0 : code;
       resolve(finalCode);
