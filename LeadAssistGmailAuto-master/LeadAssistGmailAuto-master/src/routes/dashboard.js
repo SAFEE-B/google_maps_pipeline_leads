@@ -139,6 +139,18 @@ function scraperContainers() {
   });
 }
 
+// Our job ids the scraper queue is actually running. The database alone can't
+// say: jobs interrupted by a crash or restart stay 'processing' there forever.
+async function activeJobIds() {
+  try {
+    const q = getScraperQueue();
+    if (!q || typeof q.getActive !== 'function') return null;
+    return (await q.getActive()).map((j) => j.data && j.data.jobId).filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
 async function queues() {
   try {
     const q = getScraperQueue();
@@ -153,16 +165,16 @@ async function queues() {
 
 router.get('/dashboard/api/status', guard, async (req, res) => {
   try {
-    const [cpu, diskInfo, docker, queueStats, configs, current, waiting, recent] = await Promise.all([
+    const [cpu, diskInfo, docker, queueStats, configs, processing, waiting, recent, activeIds] = await Promise.all([
       sampleCpu(),
       disk(),
       scraperContainers(),
       queues(),
       getAll('SELECT id, config_name, sheet_range, is_active, last_check_row, updated_at FROM sheets_config ORDER BY id'),
-      getOne(`SELECT sj.job_id, sj.status, sj.started_at, sj.created_at, sj.queries_generated, sj.business_types,
+      getAll(`SELECT sj.job_id, sj.status, sj.started_at, sj.created_at, sj.queries_generated, sj.business_types,
                      r.row_number, r.name_of_list, r.email, r.country
               FROM scraping_jobs sj LEFT JOIN sheets_job_requests r ON r.scraping_job_id = sj.job_id
-              WHERE sj.status = 'processing' ORDER BY sj.started_at DESC LIMIT 1`),
+              WHERE sj.status = 'processing' ORDER BY sj.started_at DESC LIMIT 200`),
       getAll(`SELECT sj.job_id, sj.created_at, sj.queries_generated, r.row_number, r.name_of_list
               FROM scraping_jobs sj LEFT JOIN sheets_job_requests r ON r.scraping_job_id = sj.job_id
               WHERE sj.status = 'pending' ORDER BY sj.created_at LIMIT 20`),
@@ -170,7 +182,14 @@ router.get('/dashboard/api/status', guard, async (req, res) => {
                      sj.status AS job_status, sj.leads_found, sj.started_at, sj.completed_at AS job_completed_at
               FROM sheets_job_requests r LEFT JOIN scraping_jobs sj ON sj.job_id = r.scraping_job_id
               ORDER BY r.created_at DESC LIMIT 12`),
+      activeJobIds(),
     ]);
+
+    // The list really being worked on: the one the queue has active (or,
+    // without a queue to ask, the newest 'processing' row)
+    const current = activeIds
+      ? processing.find((j) => activeIds.includes(j.job_id)) || null
+      : processing[0] || null;
 
     const run = scrapeProgress.getRun();
     const svc = googleSheetsWorkflowService;
