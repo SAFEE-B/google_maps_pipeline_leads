@@ -274,6 +274,11 @@ async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom,
       resolve(-1);
     }, timeoutMs);
 
+    // Set once the scraper reports it is done. We then kill the lingering
+    // container ourselves, and `docker run` can exit 137 from that kill: the
+    // batch still succeeded, its results are already written.
+    let scrapeFinished = false;
+
     proc.stdout.on('data', lineSplitter(onLine));
     proc.stderr.on('data', lineSplitter(onLine));
 
@@ -282,6 +287,7 @@ async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom,
       scraperLogger.info(`[docker] ${output}`);
       if (output.includes('"message":"scrapemate exited"')) {
         scraperLogger.warn('Scrapemate finished! Force-killing zombie container to continue...');
+        scrapeFinished = true;
         cleanup();
       }
     });
@@ -291,6 +297,7 @@ async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom,
       scraperLogger.warn(`[docker] ${output}`);
       if (output.includes('"message":"scrapemate exited"')) {
         scraperLogger.warn('Scrapemate finished! Force-killing zombie container to continue...');
+        scrapeFinished = true;
         cleanup();
       }
     });
@@ -300,7 +307,7 @@ async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom,
       removeHandlers();
       killContainer(containerName); // guarantee the container never outlives its run
       scraperLogger.info(`[docker process EVENT] 'exit' event fired with code: ${code}`);
-      const finalCode = (code === null) ? 0 : code;
+      const finalCode = (code === null || scrapeFinished) ? 0 : code;
       resolve(finalCode);
     });
     proc.on('close', (code) => {
