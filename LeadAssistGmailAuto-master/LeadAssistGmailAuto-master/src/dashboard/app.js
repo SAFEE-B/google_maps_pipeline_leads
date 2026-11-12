@@ -110,7 +110,7 @@ function renderCurrent(s) {
   const cur = s.current;
   const run = s.progress;
 
-  if (!cur && !run) {
+  if (!cur && (!run || run.finishedAt)) {
     setChildren(body, el('p', { class: 'empty' }, 'No list is being processed right now.'));
     return;
   }
@@ -128,7 +128,7 @@ function renderCurrent(s) {
     ])));
 
   if (!run) {
-    setChildren(body, header, el('p', { class: 'hint' }, 'Live batch progress appears once scraping starts.'));
+    setChildren(body, header, stopControls(cur, null), el('p', { class: 'hint' }, 'Live batch progress appears once scraping starts.'));
     return;
   }
 
@@ -143,7 +143,8 @@ function renderCurrent(s) {
     el('div', { style: 'display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap' },
       el('strong', null, `Overall ${pct(p.fraction)}`),
       el('span', { class: 'muted' },
-        run.finishedAt ? 'Scraping finished, preparing the file'
+        run.cancelled ? 'Stopped from the dashboard'
+          : run.finishedAt ? 'Scraping finished, preparing the file'
           : `${doneBatches} of ${run.batches.length} batches done · elapsed ${fmtDuration(p.elapsed)}${p.eta === null ? "" : ` · about ${fmtDuration(p.eta)} left`}`)),
     bar(p.fraction));
 
@@ -155,7 +156,7 @@ function renderCurrent(s) {
 
   const rows = run.batches.map((b, i) => {
     const dur = b.startedAt ? ((b.finishedAt ? new Date(b.finishedAt) : Date.now()) - new Date(b.startedAt)) / 1000 : null;
-    const cls = { done: 'ok', failed: 'bad', running: 'warn', pending: 'muted' }[b.status];
+    const cls = { done: 'ok', failed: 'bad', running: 'warn', pending: 'muted', stopped: 'muted' }[b.status];
     const label = b.status === 'failed' && b.exitCode !== null ? `failed (exit ${b.exitCode})` : b.status;
     return el('tr', null,
       el('td', null, i + 1),
@@ -174,7 +175,44 @@ function renderCurrent(s) {
         ['#', 'Business type', 'Status', 'Searches', 'Places', 'Skipped', 'Rows', 'Time'].map((h) => el('th', null, h)))),
       el('tbody', null, rows)));
 
-  setChildren(body, header, overall, stats, table);
+  setChildren(body, header, overall, stats, stopControls(cur, run), table);
+}
+
+// Skip / Stop buttons for the list being scraped. Hidden once scraping has
+// finished: the file is then being built and sent and can't be stopped.
+function stopControls(cur, run) {
+  if (!cur || !cur.job_id || (run && run.finishedAt)) return null;
+  const name = cur.name_of_list || 'this list';
+  const skip = el('button', { type: 'button', class: 'danger' }, 'Skip to next list');
+  const stop = el('button', { type: 'button', class: 'danger secondary' }, 'Stop and pause');
+  const msg = el('div', { class: 'msg' });
+
+  const act = async (then, question) => {
+    if (!confirm(question)) return;
+    skip.disabled = stop.disabled = true;
+    try {
+      await post('/dashboard/api/current/stop', { jobId: cur.job_id, then });
+      msg.textContent = 'Stopping… the current batch is being shut down.';
+      msg.className = 'msg ok';
+      setTimeout(refresh, 3000);
+    } catch (err) {
+      msg.textContent = err.message;
+      msg.className = 'msg bad';
+      skip.disabled = stop.disabled = false;
+    }
+  };
+
+  const rowText = cur.row_number ? ` (row ${cur.row_number})` : '';
+  skip.addEventListener('click', () => act('skip',
+    `Stop scraping "${name}"${rowText} and move on to the next list?
+
+Nothing is delivered for this list, and what it has scraped so far is discarded. To run it again later, set the next row back to ${cur.row_number || 'its row'}.`));
+  stop.addEventListener('click', () => act('stop',
+    `Stop scraping "${name}"${rowText} and pause?
+
+Nothing is delivered for this list. No new rows are picked up and no waiting lists start until you click Resume.`));
+
+  return el('div', null, el('div', { class: 'actions' }, skip, stop), msg);
 }
 
 function safeJson(s) {
@@ -195,14 +233,25 @@ function renderMonitor(s) {
     ? fmtDuration((new Date(m.lastCheckAt).getTime() + m.intervalMinutes * 60000 - Date.now()) / 1000) : '–';
 
   setChildren($('monitor-kv'), kv([
-    ['Monitoring', m.enabled ? (m.checking ? 'checking now…' : `on, every ${m.intervalMinutes} min`) : 'off'],
+    ['Monitoring', !m.enabled ? 'off' : m.paused ? el('span', { class: 'warn' }, 'paused') : (m.checking ? 'checking now…' : `on, every ${m.intervalMinutes} min`)],
     ['Last check', lastCheck],
-    ['Next check in', m.enabled ? next : '–'],
+    ['Next check in', m.enabled && !m.paused ? next : '–'],
     ['Sheet', cfg ? `${cfg.config_name} · ${cfg.sheet_range}` : '–'],
     ...(m.lastCheckError ? [['Last error', el('span', { class: 'bad' }, m.lastCheckError)]] : []),
     ...(active.length > 1 ? [['Note', `${active.length} active sheets; "Set row" changes all of them`]] : []),
   ]));
-  $('check-now').disabled = !m.enabled || m.checking;
+  $('check-now').disabled = !m.enabled || m.checking || m.paused;
+
+  const paused = isPaused(s);
+  const toggle = $('pause-toggle');
+  toggle.textContent = paused ? 'Resume' : 'Pause';
+  toggle.dataset.paused = paused ? '1' : '';
+  $('paused-note').hidden = !paused;
+}
+
+// Paused when the monitor or the scraper queue is paused (dashboard sets both)
+function isPaused(s) {
+  return Boolean(s.monitor.paused || (s.queues.ok && s.queues.paused));
 }
 
 function renderHealth(s) {
@@ -262,7 +311,7 @@ function renderRecent(s) {
     setChildren($('recent-body'), el('p', { class: 'empty' }, 'No orders yet.'));
     return;
   }
-  const cls = (st) => ({ completed: 'ok', failed: 'bad', processing: 'warn' }[st] || 'muted');
+  const cls = (st) => ({ completed: 'ok', failed: 'bad', processing: 'warn', cancelled: 'muted' }[st] || 'muted');
   setChildren($('recent-body'), el('table', null,
     el('thead', null, el('tr', null, ['Row', 'List', 'Status', 'Leads', 'Received', 'Took'].map((h) => el('th', null, h)))),
     el('tbody', null, s.recent.map((r) => {
@@ -282,7 +331,10 @@ function renderRecent(s) {
 
 function renderState(s) {
   const state = $('state');
-  if (s.current || (s.progress && !s.progress.finishedAt)) {
+  if (isPaused(s) && !s.current) {
+    state.textContent = 'Paused';
+    state.className = 'pill warn';
+  } else if (s.current || (s.progress && !s.progress.finishedAt)) {
     state.textContent = 'Scraping';
     state.className = 'pill warn';
   } else {
@@ -349,6 +401,21 @@ $('row-form').addEventListener('submit', async (e) => {
     await post('/dashboard/api/next-row', { nextRow });
     delete input.dataset.touched;
     showMsg(`Next row set to ${nextRow}. It will be picked up on the next check.`, 'ok');
+    refresh();
+  } catch (err) {
+    showMsg(err.message, 'bad');
+  }
+});
+
+$('pause-toggle').addEventListener('click', async (e) => {
+  const resume = Boolean(e.target.dataset.paused);
+  const question = resume
+    ? 'Resume? The sheet will be checked for new rows again, and waiting lists will start.'
+    : 'Pause? No new rows are picked up and no waiting lists start. A list that is already scraping carries on.';
+  if (!confirm(question)) return;
+  try {
+    await post('/dashboard/api/pause', { paused: !resume });
+    showMsg(resume ? 'Resumed.' : 'Paused.', 'ok');
     refresh();
   } catch (err) {
     showMsg(err.message, 'bad');

@@ -52,7 +52,10 @@
   button { padding: 7px 14px; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent);
     color: var(--on-accent); font: inherit; font-weight: 600; cursor: pointer; }
   button.secondary { background: transparent; color: var(--accent); }
+  button.danger { background: var(--bad); border-color: var(--bad); color: var(--on-accent); }
+  button.danger.secondary { background: transparent; color: var(--bad); }
   button:disabled { opacity: .5; cursor: default; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
   .msg { margin-top: 8px; font-size: 13px; min-height: 1.2em; }
   .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
   .empty { color: var(--muted); padding: 6px 0; }
@@ -81,7 +84,9 @@
       <input id="row-input" type="number" min="2" step="1" required>
       <button type="submit">Set row</button>
       <button type="button" class="secondary" id="check-now">Check sheet now</button>
+      <button type="button" class="secondary" id="pause-toggle">Pause</button>
     </form>
+    <p class="warn" id="paused-note" hidden>Paused: no new rows are picked up and waiting lists don't start until you click Resume.</p>
     <p class="hint">Every row from the one you set onward is treated as a new order on the next check, including rows that were already processed.</p>
     <div class="msg" id="row-msg"></div>
   </section>

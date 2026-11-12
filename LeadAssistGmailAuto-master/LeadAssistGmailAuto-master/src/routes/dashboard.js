@@ -16,7 +16,8 @@ const rateLimit = require('express-rate-limit');
 const { getAll, getOne, runQuery } = require('../database/setup');
 const scrapeProgress = require('../services/scrapeProgress');
 const googleSheetsWorkflowService = require('../services/googleSheetsWorkflowService');
-const { getQueueStats } = require('../queues/setup');
+const { getQueueStats, getScraperQueue } = require('../queues/setup');
+const { cancelScrape } = require('../queues/processors/dockerScraper');
 const logger = require('../utils/logger');
 
 const router = express.Router();
@@ -140,7 +141,9 @@ function scraperContainers() {
 
 async function queues() {
   try {
-    return { ok: true, ...(await getQueueStats()) };
+    const q = getScraperQueue();
+    const paused = q && typeof q.isPaused === 'function' ? await q.isPaused() : false;
+    return { ok: true, paused, ...(await getQueueStats()) };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -189,6 +192,7 @@ router.get('/dashboard/api/status', guard, async (req, res) => {
       queues: queueStats,
       monitor: {
         enabled: svc.isMonitoring,
+        paused: svc.paused,
         intervalMinutes: svc.intervalMinutes,
         checking: svc.isChecking,
         lastCheckAt: svc.lastCheckAt,
@@ -243,6 +247,53 @@ router.post('/dashboard/api/check-now', guard, async (req, res) => {
   googleSheetsWorkflowService.checkForNewRequests()
     .catch((err) => logger.error(`Dashboard-triggered sheet check failed: ${err.message}`));
   res.status(202).json({ ok: true });
+});
+
+// Pauses or resumes taking on work: the sheet monitor stops picking up rows,
+// and the scraper queue doesn't start lists already waiting in it. A list that
+// is already scraping carries on.
+async function setPaused(paused) {
+  googleSheetsWorkflowService.setPaused(paused);
+  const q = getScraperQueue();
+  if (q && typeof q.pause === 'function') {
+    if (paused) await q.pause();
+    else await q.resume();
+  }
+}
+
+router.post('/dashboard/api/pause', guard, express.json(), async (req, res) => {
+  const paused = Boolean(req.body && req.body.paused);
+  try {
+    await setPaused(paused);
+    logger.info(`Dashboard: ${paused ? 'paused' : 'resumed'} from ${req.ip}`);
+    res.json({ ok: true, paused });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Stops the list being scraped. "skip" moves on to the next list as usual;
+// "stop" also pauses, so nothing new starts until Resume.
+router.post('/dashboard/api/current/stop', guard, express.json(), async (req, res) => {
+  const { jobId, then } = req.body || {};
+  if (!['skip', 'stop'].includes(then)) return res.status(400).json({ error: 'then must be "skip" or "stop".' });
+
+  const current = await getOne("SELECT job_id FROM scraping_jobs WHERE status = 'processing' AND job_id = ?", [jobId]);
+  if (!current) return res.status(409).json({ error: 'That list is no longer being scraped. Refresh the page.' });
+
+  const run = scrapeProgress.getRun();
+  if (run && run.jobId === jobId && run.finishedAt) {
+    return res.status(409).json({ error: 'Scraping has finished; the file is being prepared and sent, so it can no longer be stopped.' });
+  }
+
+  try {
+    if (then === 'stop') await setPaused(true); // before cancelling, so the next list doesn't start
+    cancelScrape(jobId);
+    logger.info(`Dashboard: list ${jobId} stopped (${then}) from ${req.ip}`);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 module.exports = router;

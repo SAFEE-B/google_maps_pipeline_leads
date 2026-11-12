@@ -384,9 +384,11 @@ async function setupScraperProcessor(queue) {
         return result;
       } catch (error) {
         queueLogger.error(`❌ SCRAPER PROCESSOR FAILED for job in ${queue.name}`, { ...logMeta, errorMessage: error.message, stack: error.stack, jobData: job.data });
+        // Stopped from the dashboard: don't let Bull retry it
+        if (error.cancelled && typeof job.discard === 'function') job.discard();
         if (jobUUID && db && typeof db.runQuery === 'function') {
             try {
-                await db.runQuery('UPDATE scraping_jobs SET status = ?, finished_at = ?, error_message = ? WHERE job_id = ?', ['failed', new Date().toISOString(), error.message.substring(0, 255), jobUUID]);
+                await db.runQuery('UPDATE scraping_jobs SET status = ?, finished_at = ?, error_message = ? WHERE job_id = ?', [error.cancelled ? 'cancelled' : 'failed', new Date().toISOString(), error.message.substring(0, 255), jobUUID]);
             } catch (dbError) {
                 queueLogger.error(`Failed to update job ${jobUUID} status to failed in DB for ${queue.name}`, { dbErrorMessage: dbError.message });
             }

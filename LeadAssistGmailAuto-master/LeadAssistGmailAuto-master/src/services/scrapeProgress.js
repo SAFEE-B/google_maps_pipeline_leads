@@ -9,10 +9,11 @@ function startRun(jobId, batches) {
     jobId: jobId || null,
     startedAt: new Date().toISOString(),
     finishedAt: null,
+    cancelled: false,
     batches: batches.map(({ businessType, queries }) => ({
       businessType,
       queries,
-      status: 'pending', // pending | running | done | failed
+      status: 'pending', // pending | running | done | failed | stopped
       startedAt: null,
       finishedAt: null,
       searchesDone: 0,
@@ -36,10 +37,10 @@ function startBatch(index) {
   b.startedAt = new Date().toISOString();
 }
 
-function finishBatch(index, { exitCode = null, rowsWritten = 0, failed = false } = {}) {
+function finishBatch(index, { exitCode = null, rowsWritten = 0, failed = false, stopped = false } = {}) {
   const b = batch(index);
   if (!b) return;
-  b.status = failed ? 'failed' : 'done';
+  b.status = stopped ? 'stopped' : failed ? 'failed' : 'done';
   b.finishedAt = new Date().toISOString();
   b.exitCode = exitCode;
   b.rowsWritten = rowsWritten;
@@ -69,8 +70,10 @@ function recordScraperLine(index, line) {
   }
 }
 
-function finishRun() {
-  if (run) run.finishedAt = new Date().toISOString();
+function finishRun({ cancelled = false } = {}) {
+  if (!run) return;
+  run.finishedAt = new Date().toISOString();
+  run.cancelled = cancelled;
 }
 
 function getRun() {

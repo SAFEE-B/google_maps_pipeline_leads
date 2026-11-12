@@ -192,6 +192,25 @@ function removeOrphanContainers() {
   });
 }
 
+// ---------- cancelling from the dashboard ----------
+
+const cancelledJobs = new Set();
+let runningContainer = null; // { jobId, name } of the batch running right now
+
+class ScrapeCancelledError extends Error {
+  constructor() {
+    super('Stopped from the dashboard');
+    this.cancelled = true;
+  }
+}
+
+// Stops the scrape of jobId: kills its running container, and no further
+// batches start. executeDockerScraper then throws ScrapeCancelledError.
+function cancelScrape(jobId) {
+  cancelledJobs.add(jobId);
+  if (runningContainer && runningContainer.jobId === jobId) killContainer(runningContainer.name);
+}
+
 // Splits a stream's chunks into whole lines; a chunk can end mid-line.
 function lineSplitter(onLine) {
   let rest = '';
@@ -202,11 +221,12 @@ function lineSplitter(onLine) {
   };
 }
 
-async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews, onLine = () => {}) {
+async function runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews, onLine = () => {}, onStart = () => {}) {
   const winToDockerPath = (p) => p.replace(/\\/g, '/');
 
   // Use a fixed container name so we can kill it by name on cleanup/timeout
   const containerName = `scraper-job-${Date.now()}`;
+  onStart(containerName);
 
   const dockerArgs = [
     'run', '--rm',
@@ -372,9 +392,16 @@ async function executeDockerScraper(job, optimizedQueries, { minReviews = 0, job
 
   scrapeProgress.startRun(jobId, businessTypes.map((t) => ({ businessType: t, queries: groups[t].length })));
 
+  let stopped = false;
+
   for (let i = 0; i < businessTypes.length; i++) {
     const businessType = businessTypes[i];
     const queries = groups[businessType];
+
+    if (cancelledJobs.has(jobId)) {
+      stopped = true;
+      break;
+    }
 
     try {
       scraperLogger.info(`[${i + 1}/${businessTypes.length}] Business type: '${businessType}' (${queries.length} queries)`);
@@ -387,8 +414,16 @@ async function executeDockerScraper(job, optimizedQueries, { minReviews = 0, job
       await resetRaw(rawResultsFile);
 
       const code = await runDocker(image, scraperQueriesFile, rawResultsFile, depth, zoom, concurrency, inactivity, minReviews,
-        (line) => scrapeProgress.recordScraperLine(i, line));
+        (line) => scrapeProgress.recordScraperLine(i, line),
+        (name) => { runningContainer = { jobId, name }; });
+      runningContainer = null;
       scraperLogger.info(`Docker exit code: ${code}`);
+
+      if (cancelledJobs.has(jobId)) {
+        scrapeProgress.finishBatch(i, { exitCode: code, stopped: true });
+        stopped = true;
+        break;
+      }
 
       if (code !== 0) {
         scraperLogger.warn(`WARNING: Docker exited with code ${code}, skipping batch.`);
@@ -418,6 +453,13 @@ async function executeDockerScraper(job, optimizedQueries, { minReviews = 0, job
     writeStream.end((err) => err ? reject(err) : resolve());
   });
 
+  if (stopped) {
+    cancelledJobs.delete(jobId);
+    scrapeProgress.finishRun({ cancelled: true });
+    scraperLogger.warn(`Job ${jobId} stopped from the dashboard`);
+    throw new ScrapeCancelledError();
+  }
+
   scrapeProgress.finishRun();
 
   scraperLogger.info(`Done. Results saved to ${finalOutput} (${totalCount} total rows)`);
@@ -430,4 +472,5 @@ module.exports = {
   executeDockerScraper,
   convertToRelativeDate,
   removeOrphanContainers,
+  cancelScrape,
 };

@@ -400,11 +400,16 @@ async function scraperProcessor(job) {
       try {
         await runQuery(
           'UPDATE scraping_jobs SET status = ?, error_message = ?, completed_at = CURRENT_TIMESTAMP WHERE job_id = ?',
-          ['failed', error.message, jobId]
+          [error.cancelled ? 'cancelled' : 'failed', error.message, jobId]
         );
       } catch (dbError) {
         scraperLogger.warn('Database update failed during error handling');
       }
+    }
+
+    if (error.cancelled) {
+      await googleSheetsWorkflowService.handleJobCancelled(jobId)
+        .catch((e) => scraperLogger.warn(`Could not mark sheet request as stopped: ${e.message}`));
     }
 
     throw error;

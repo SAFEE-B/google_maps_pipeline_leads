@@ -163,6 +163,13 @@ class GoogleSheetsService {
         });
       }
       
+      if (status === 'cancelled') {
+        updates.push({
+          range: `${range}!J${rowNumber}`,
+          values: [['Stopped from the dashboard']]
+        });
+      }
+
       if (status === 'failed') {
         // Update "Updates (from you)" column (J) with failure note
         updates.push({

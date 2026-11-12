@@ -8,6 +8,11 @@ const googleSheetsService = require('./googleSheetsService');
 const gmailService = require('./gmailService');
 const { setupDatabase, runQuery, getOne, getAll } = require('../database/setup');
 const logger = require('../utils/logger');
+const fsSync = require('fs');
+
+// Present while the dashboard has paused picking up new rows; a file so the
+// pause survives a restart.
+const PAUSE_FILE = path.join(process.cwd(), 'data', 'monitor-paused');
 const { convertToRelativeDate } = require('../queues/processors/dockerScraper');
 const {
   isUsZip,
@@ -55,6 +60,16 @@ class GoogleSheetsWorkflowService {
     this.isChecking = false;
     this.lastCheckAt = null;
     this.lastCheckError = null;
+    this.paused = fsSync.existsSync(PAUSE_FILE);
+  }
+
+  // Paused: the timer and "check now" leave the sheet alone, so no new rows
+  // are picked up (and no "process started" emails go out).
+  setPaused(paused) {
+    if (paused) fsSync.writeFileSync(PAUSE_FILE, new Date().toISOString());
+    else fsSync.rmSync(PAUSE_FILE, { force: true });
+    this.paused = paused;
+    logger.info(`Sheet monitoring ${paused ? 'paused' : 'resumed'} from the dashboard`);
   }
 
   async startMonitoring(intervalMinutes = 5) {
@@ -96,6 +111,10 @@ class GoogleSheetsWorkflowService {
   async checkForNewRequests() {
     if (this.isChecking) {
       logger.info('Sheet check already in progress, skipping');
+      return false;
+    }
+    if (this.paused) {
+      logger.info('Sheet monitoring is paused, skipping check');
       return false;
     }
 
@@ -416,6 +435,20 @@ class GoogleSheetsWorkflowService {
 
       throw error;
     }
+  }
+
+  // A list stopped from the dashboard: record it on the request and leave a
+  // note in the sheet's "Updates" column.
+  async handleJobCancelled(scrapingJobId) {
+    const sheetRequest = await getOne('SELECT * FROM sheets_job_requests WHERE scraping_job_id = ?', [scrapingJobId]);
+    if (!sheetRequest) return;
+
+    await runQuery(
+      'UPDATE sheets_job_requests SET sheet_status = ?, error_message = ? WHERE scraping_job_id = ?',
+      ['cancelled', 'Stopped from the dashboard', scrapingJobId]
+    );
+    await googleSheetsService.updateJobStatus(sheetRequest.spreadsheet_id, sheetRequest.row_number, 'cancelled');
+    logger.info(`Row ${sheetRequest.row_number} (${sheetRequest.name_of_list}) stopped from the dashboard`);
   }
 
   async handleJobCompletion(scrapingJobId, requestedFileName = null) {
