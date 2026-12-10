@@ -712,8 +712,8 @@ class GoogleSheetsWorkflowService {
 
       // Apply filtering and formatting (reuse existing logic)
       // One row per place: the same listing scraped at different times can be
-      // stored under different phone numbers
-      const filteredAndFormattedLeads = this.mergeSamePlace(
+      // stored under different phone numbers; keep only the latest
+      const filteredAndFormattedLeads = this.keepLatestPerPlace(
         this.applyFilteringAndFormatting(finalLeads, businessTypes)
       );
       
@@ -991,52 +991,38 @@ class GoogleSheetsWorkflowService {
   }
 
   /**
-   * Merge leads that are the same place (same name and address, ignoring
-   * case and spacing) but were stored under different phone numbers, usually
-   * because the listing's number changed between scrapes. The most recently
-   * stored row supplies the details; its Phone Number cell lists every number
-   * with the date it was stored, newest first. Leads without an address are
-   * left as they are. Keeps the order of the input, at each place's first row.
+   * Keep one row per place. The same listing scraped at different times can
+   * be stored under different phone numbers (usually because its number
+   * changed), so leads with the same name and address (ignoring case and
+   * spacing) are reduced to the most recently stored one, with only its
+   * number. Leads without an address are left as they are. Keeps the order
+   * of the input, at each place's first row.
    */
-  mergeSamePlace(leads) {
+  keepLatestPerPlace(leads) {
     const norm = (v) => String(v || '').toLowerCase().replace(/\s+/g, ' ').trim();
-    const groups = new Map();
+    const storedAt = (lead) => {
+      const m = moment(lead.updated_at, ['YYYY-MM-DD HH:mm:ss', moment.ISO_8601], true);
+      return m.isValid() ? m.valueOf() : 0;
+    };
+
+    const latest = new Map();
     const order = [];
     for (const lead of leads) {
       const address = norm(lead.business_address);
       const key = address ? `${norm(lead.name_of_business)}|${address}` : Symbol('no-address');
-      if (!groups.has(key)) {
-        groups.set(key, []);
+      const current = latest.get(key);
+      if (!current) {
+        latest.set(key, lead);
         order.push(key);
+      } else if (storedAt(lead) > storedAt(current)) {
+        latest.set(key, lead);
       }
-      groups.get(key).push(lead);
     }
 
-    let merged = 0;
-    const result = order.map((key) => {
-      const group = groups.get(key);
-      if (group.length === 1) return group[0];
-
-      const stored = (lead) => moment(lead.updated_at, ['YYYY-MM-DD HH:mm:ss', moment.ISO_8601], true);
-      const time = (lead) => (stored(lead).isValid() ? stored(lead).valueOf() : 0);
-      group.sort((a, b) => time(b) - time(a));
-
-      const seen = new Set();
-      const phones = [];
-      for (const lead of group) {
-        const phone = String(lead.phone_number || '').trim();
-        if (!phone || seen.has(phone)) continue;
-        seen.add(phone);
-        const date = this.formatUpdatedAt(lead.updated_at);
-        phones.push(date ? `${phone} (${date})` : phone);
-      }
-
-      merged += group.length - 1;
-      return { ...group[0], phone_number: phones.join('; ') };
-    });
-
-    if (merged > 0) {
-      logger.info(`📞 Merged ${merged} duplicate rows of the same place into ${result.length} leads`);
+    const result = order.map((key) => latest.get(key));
+    const dropped = leads.length - result.length;
+    if (dropped > 0) {
+      logger.info(`📞 Dropped ${dropped} older rows of places already in the list (kept the latest number)`);
     }
     return result;
   }
@@ -1175,7 +1161,7 @@ class GoogleSheetsWorkflowService {
       { header: 'Rating', key: 'rating', width: 10 },
       { header: 'Latest Review', key: 'latest_review', width: 20 },
       { header: 'Business Address', key: 'business_address', width: 50 },
-      { header: 'Phone Number', key: 'phone_number', width: 18 },
+      { header: 'Phone Number', key: 'phone_number', width: 15 },
       { header: 'Notes', key: 'notes', width: 60 },
       { header: 'Email', key: 'email', width: 40 }
     ];
