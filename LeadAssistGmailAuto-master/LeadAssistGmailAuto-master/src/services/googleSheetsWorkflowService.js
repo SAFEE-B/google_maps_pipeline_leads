@@ -51,6 +51,70 @@ const SUB_CATEGORY_FILTERS = {
   "factory": ["manufacturer", "manufacturers", "factory", "manufacturing", "fabricator", "steel fabricator", "metal fabricator", "plastic fabrication company", "food processing company", "textile mill", "machine shop", "foundry", "industrial equipment supplier", "chemical manufacturer", "pharmaceutical company", "commercial refrigerator supplier", "tool & die shop"]
 };
 
+// ---- Matching the same place across differently written leads ----
+
+const ADDRESS_WORDS = {
+  street: 'st', avenue: 'ave', av: 'ave', road: 'rd', drive: 'dr', boulevard: 'blvd',
+  lane: 'ln', court: 'ct', place: 'pl', parkway: 'pkwy', highway: 'hwy', circle: 'cir',
+  terrace: 'ter', square: 'sq', trail: 'trl', freeway: 'fwy', expressway: 'expy',
+  route: 'rte', north: 'n', south: 's', east: 'e', west: 'w', northeast: 'ne',
+  northwest: 'nw', southeast: 'se', southwest: 'sw', suite: 'ste', apartment: 'apt',
+  building: 'bldg', floor: 'fl', room: 'rm'
+};
+const GENERIC_STREET_WORDS = new Set([...Object.values(ADDRESS_WORDS), 'and', 'of', 'the', 'hwy']);
+const UNIT_WORDS = new Set(['ste', 'apt', 'unit', 'bldg', 'fl', 'rm']);
+const NAME_FILLER = new Set(['the', 'llc', 'inc', 'co', 'corp', 'ltd', 'pllc', 'pc']);
+
+function simplifyText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9#\s-]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/**
+ * Normalized parts of a lead used to tell whether two leads are the same
+ * place, or null when it has no address. `street` is the address before the
+ * city, without its suite/unit; `postal` is the US ZIP or Canadian postal
+ * code; `area` is the postal code or, without one, the rest of the address;
+ * `number` the leading street number; `streetWord` the street's main word.
+ */
+function placeKeys(name, address) {
+  const raw = String(address || '').trim();
+  if (!raw) return null;
+
+  const normName = simplifyText(name).filter((w) => !NAME_FILLER.has(w)).join(' ');
+
+  const firstPart = raw.split(',')[0];
+  const words = simplifyText(firstPart).map((w) => ADDRESS_WORDS[w] || w);
+  const street = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (UNIT_WORDS.has(w)) { i++; continue; }      // drop "ste 120", "bldg 2"
+    if (w.startsWith('#')) { if (w === '#') i++; continue; } // drop "#120" / "# 120"
+    street.push(w);
+  }
+
+  const us = raw.match(/\b(\d{5})(?:-\d{4})?\b(?!.*\b\d{5}\b)/);
+  const ca = raw.match(/\b([A-Za-z]\d[A-Za-z])\s?(\d[A-Za-z]\d)\b/);
+  const postal = us ? us[1] : ca ? (ca[1] + ca[2]).toLowerCase() : '';
+  const num = firstPart.trim().match(/^(\d+)/);
+
+  // Where the street is: the postal code, or failing that the rest of the address
+  const area = postal || simplifyText(raw.split(',').slice(1).join(' ')).join(' ');
+
+  // The street's most distinctive word (longest, ignoring the number,
+  // directions and suffixes): "120 W 5th St" and "120 5th St" both give "5th"
+  const streetWord = street
+    .filter((w) => !/^\d+(-\d+)?$/.test(w) && !GENERIC_STREET_WORDS.has(w))
+    .sort((a, b) => b.length - a.length || a.localeCompare(b))[0] || '';
+
+  return { name: normName, street: street.join(' '), postal, area, number: num ? num[1] : '', streetWord };
+}
+
 class GoogleSheetsWorkflowService {
   constructor() {
     this.isMonitoring = false;
@@ -993,34 +1057,58 @@ class GoogleSheetsWorkflowService {
   /**
    * Keep one row per place. The same listing scraped at different times can
    * be stored under different phone numbers (usually because its number
-   * changed), so leads with the same name and address (ignoring case and
-   * spacing) are reduced to the most recently stored one, with only its
-   * number. Leads without an address are left as they are. Keeps the order
-   * of the input, at each place's first row.
+   * changed), and its name or address may be written slightly differently
+   * each time. Two leads are the same place when either
+   *   - their names, street addresses and ZIPs match once case, punctuation, "&"/"and",
+   *     street and suite abbreviations and the suite/unit part are ignored, or
+   *   - their names match that way and they share a ZIP (or Canadian postal
+   *     code), a street number and the street's main word
+   *     ("120 W 5th St" / "120 5th St").
+   * Each place keeps only its most recently stored lead. Leads without an
+   * address are left as they are. Keeps the order of the input, at each
+   * place's first row.
    */
   keepLatestPerPlace(leads) {
-    const norm = (v) => String(v || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const n = leads.length;
+    const parent = leads.map((_, i) => i);
+    const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    const union = (i, j) => {
+      const a = find(i), b = find(j);
+      if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+    };
+
+    const firstWithKey = new Map();
+    const link = (key, i) => {
+      if (!firstWithKey.has(key)) firstWithKey.set(key, i);
+      else union(firstWithKey.get(key), i);
+    };
+
+    leads.forEach((lead, i) => {
+      const place = placeKeys(lead.name_of_business, lead.business_address);
+      if (!place) return;
+      link(`a|${place.name}|${place.street}|${place.area}`, i);
+      if (place.postal && place.number && place.streetWord) {
+        link(`n|${place.name}|${place.postal}|${place.number}|${place.streetWord}`, i);
+      }
+    });
+
     const storedAt = (lead) => {
       const m = moment(lead.updated_at, ['YYYY-MM-DD HH:mm:ss', moment.ISO_8601], true);
       return m.isValid() ? m.valueOf() : 0;
     };
-
     const latest = new Map();
-    const order = [];
-    for (const lead of leads) {
-      const address = norm(lead.business_address);
-      const key = address ? `${norm(lead.name_of_business)}|${address}` : Symbol('no-address');
-      const current = latest.get(key);
-      if (!current) {
-        latest.set(key, lead);
-        order.push(key);
-      } else if (storedAt(lead) > storedAt(current)) {
-        latest.set(key, lead);
-      }
+    for (let i = 0; i < n; i++) {
+      const root = find(i);
+      const current = latest.get(root);
+      if (current === undefined || storedAt(leads[i]) > storedAt(leads[current])) latest.set(root, i);
     }
 
-    const result = order.map((key) => latest.get(key));
-    const dropped = leads.length - result.length;
+    const result = [];
+    for (let i = 0; i < n; i++) {
+      if (find(i) === i) result.push(leads[latest.get(i)]);
+    }
+
+    const dropped = n - result.length;
     if (dropped > 0) {
       logger.info(`📞 Dropped ${dropped} older rows of places already in the list (kept the latest number)`);
     }
