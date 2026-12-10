@@ -290,6 +290,12 @@ async function setupQueues() {
 
       setupQueueEventListeners(scraperQueue);
       setupQueueEventListeners(processingQueue);
+
+      // Before the processor starts taking jobs, put back any list the
+      // previous process was in the middle of, so it runs next.
+      const recovered = await recoverInterruptedScrapes(scraperQueue);
+      if (recovered) queueLogger.warn(`Re-queued ${recovered} scrape job(s) interrupted by the last shutdown`);
+
       await setupScraperProcessor(scraperQueue);
       await setupProcessingProcessors(processingQueue);
       
@@ -578,6 +584,27 @@ async function gracefulShutdown() {
   } catch (error) {
     queueLogger.error('Error during graceful shutdown of queues:', { message: error.message, stack: error.stack });
   }
+}
+
+// A scrape job still marked active when the app starts was cut off by the
+// previous process (restart, update, crash): nothing is running it now, and
+// Bull would only fail it once its 24-hour lock expires. Fail the old copy and
+// queue the same list again at the front, so it restarts from the beginning.
+async function recoverInterruptedScrapes(queue) {
+  const active = await queue.getActive();
+  let recovered = 0;
+  for (const job of active) {
+    try {
+      await job.discard();
+      await job.moveToFailed({ message: 'Interrupted by an app restart; queued again' }, true);
+      await queue.add(job.name || 'scrape', job.data, { lifo: true });
+      recovered++;
+      queueLogger.warn(`Re-queued interrupted scrape ${job.data && job.data.jobId} (${job.data && job.data.clientName})`);
+    } catch (err) {
+      queueLogger.error(`Could not re-queue interrupted scrape job ${job.id}:`, err);
+    }
+  }
+  return recovered;
 }
 
 module.exports = {
